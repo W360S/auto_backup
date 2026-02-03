@@ -3,20 +3,17 @@
 from odoo import models, fields, api, tools, _
 from odoo.exceptions import Warning
 import odoo
-from odoo.http import content_disposition
-
 import logging
 _logger = logging.getLogger(__name__)
-from ftplib import FTP
 import os
 import datetime
+import stat
 
 try:
     from xmlrpc import client as xmlrpclib
 except ImportError:
     import xmlrpclib
 import time
-import base64
 import socket
 
 
@@ -41,8 +38,8 @@ class db_backup(models.Model):
     _name = 'db.backup'
     _description = 'Backup configuration record'
 
-    @api.multi
-    def get_db_list(self, host, port, context={}):
+    @api.model
+    def get_db_list(self, host, port, context=None):
         uri = 'http://' + host + ':' + port
         conn = xmlrpclib.ServerProxy(uri + '/xmlrpc/db')
         db_list = execute(conn, 'list')
@@ -118,6 +115,7 @@ class db_backup(models.Model):
 
             # Connect with external server over SFTP, so we know sure that everything works.
             try:
+                s = None
                 s = paramiko.SSHClient()
                 s.set_missing_host_key_policy(paramiko.AutoAddPolicy())
                 s.connect(ipHost, portHost, usernameLogin, passwordLogin, timeout=10)
@@ -187,12 +185,18 @@ class db_backup(models.Model):
                     _logger.debug('sftp remote path: %s' % pathToWriteTo)
 
                     try:
+                        s = None
+                        sftp = None
                         s = paramiko.SSHClient()
                         s.set_missing_host_key_policy(paramiko.AutoAddPolicy())
                         s.connect(ipHost, portHost, usernameLogin, passwordLogin, timeout=20)
                         sftp = s.open_sftp()
                     except Exception as error:
                         _logger.critical('Error connecting to remote server! Error: ' + str(error))
+                        sftp = None
+
+                    if not sftp:
+                        raise Exception('SFTP connection failed.')
 
                     try:
                         sftp.chdir(pathToWriteTo)
@@ -246,7 +250,7 @@ class db_backup(models.Model):
                             # If the file is older than the days_to_keep_sftp (the days to keep that the user filled in on the Odoo form it will be removed.
                             if delta.days >= rec.days_to_keep_sftp:
                                 # Only delete files, no directories!
-                                if sftp.isfile(fullpath) and (".dump" in file or '.zip' in file):
+                                if stat.S_ISREG(sftp.stat(fullpath).st_mode) and (".dump" in file or '.zip' in file):
                                     _logger.info("Delete too old file from SFTP servers: " + file)
                                     sftp.unlink(file)
                     # Close the SFTP session.
